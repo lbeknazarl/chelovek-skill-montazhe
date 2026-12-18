@@ -11,7 +11,9 @@
     "@remotion/google-fonts": "4.0.538",
     "react": "19.2.3",
     "react-dom": "19.2.3",
-    "remotion": "4.0.538"
+    "remotion": "4.0.538",
+    "gsap": "3.14.2",
+    "playwright-core": "1.57.0"
   },
   "devDependencies": {
     "@types/react": "19.2.7",
