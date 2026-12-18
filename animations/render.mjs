@@ -28,7 +28,9 @@ function findChrome() {
     return null;
   };
   for (const r of roots) { const f = walk(r, 0); if (f) return f; }
-  return null;
+  // булуттагы сессияда даяр турган браузер
+  const cloud = '/opt/pw-browsers/chromium_headless_shell';
+  return fs.existsSync(cloud) ? cloud : null;
 }
 
 let chrome = findChrome();
