@@ -13,6 +13,9 @@
   python scripts/montaj.py find "makeup brush"           → work/find_<сөз>.jpg (Mixkit видео v… + Openverse сүрөт p…)
   python scripts/montaj.py broll 40549 [--name kitchen]   → motion/public/broll/<name>.mp4 (Mixkit видео, 9:16)
   python scripts/montaj.py broll p3 --name pudra          → motion/public/broll/pudra.jpg (find'тагы сүрөт)
+  python scripts/montaj.py anim                          → 32 анимациянын тизмеси (сүрөтү: animations/catalog.jpg)
+  python scripts/montaj.py anim 23                       → work/anim/23/index.html (текстин алмаштыруу үчүн көчүрмө)
+  python scripts/montaj.py anim 23 --render              → motion/public/anim/23.mp4
   python scripts/montaj.py render --name reels1
       → output/reels1.mp4
   python scripts/montaj.py check 1.5 6 12        → work/check_*.jpg (кадр + Reels коопсуз зоналары)
@@ -728,6 +731,67 @@ def cmd_sfx(a):
     print("Тандап кошуу: montaj.py sfx --add <id> --name <ат> --max <секунд> --desc \"качан коюлат\"")
 
 
+# ───────────────────────── anim ─────────────────────────
+ANIM = ROOT / "animations"
+
+
+def anim_info(src):
+    """«23», «7» же «23b» → каталогдогу жазуу."""
+    m = re.match(r"(\d{1,2})", str(src))
+    n = f"{int(m.group(1)):02d}" if m else ""
+    for c in load_json(ANIM / "catalog.json"):
+        if c["id"].startswith(n + "-"):
+            return c
+    sys.exit(f"{src}: мындай анимация жок (1…32). Тизме: montaj.py anim")
+
+
+def cmd_anim(a):
+    """32 даяр анимация: номери менен тандалат, тексти алмаштырылат, анан видеого коюлат."""
+    if not a.id:
+        for c in load_json(ANIM / "catalog.json"):
+            print(f"{c['id'][:2]}  {c['dur']:>5} с  {c['ky']}  | качан: {c['use']}  | өзгөртүү: {c['params']}")
+        print("Сүрөтү (номерлери менен): animations/catalog.jpg")
+        return
+    c = anim_info(a.id)
+    name = a.name or c["id"][:2]
+    if not re.fullmatch(r"\d{2}[a-z0-9_]*", name) or name[:2] != c["id"][:2]:
+        sys.exit(f"--name анимациянын номеринен башталат, мисалы {c['id'][:2]}b")
+    d = WORK / "anim" / name
+    if not d.exists():
+        d.mkdir(parents=True)
+        shutil.copy(ANIM / "scenes" / f"{c['id']}.html", d / "index.html")
+    shutil.copytree(ANIM / "shared", WORK / "anim" / "shared", dirs_exist_ok=True)
+    if not a.render:
+        print(f"OK: {(d / 'index.html').relative_to(ROOT)} — {c['ky']}, {c['dur']} с. Өзгөртүү: {c['params']}")
+        print(f"Текстти алмаштырып, анан: montaj.py anim {a.id}{' --name ' + name if a.name else ''} --render")
+        return
+    if not (MOTION / "node_modules" / "gsap").exists() or not (MOTION / "node_modules" / "playwright-core").exists():
+        run(["npm", "install", "--no-audit", "--no-fund"], cwd=MOTION)
+    dst = PUBLIC / "anim" / f"{name}.mp4"
+    run(["node", ANIM / "render.mjs", d, dst])
+    _, _, dur = ffprobe(dst)
+    print(f'OK: motion/public/anim/{name}.mp4 ({dur:.1f} с) → timeline: '
+          f'{{"type": "anim", "src": "{name}", "t": …, "d": {min(dur, 3):g}, "mode": "full|half|pip"}}')
+
+
+def anim_events(tl):
+    """Окуяларга анимациянын узундугун жана сүрөттүн ордун кошот (Montage.tsx ушуга карап жайгаштырат)."""
+    for e in tl["events"]:
+        if e.get("type") != "anim":
+            continue
+        c = anim_info(e.get("src", ""))
+        f = PUBLIC / "anim" / f"{e['src']}.mp4"
+        if not f.exists():
+            sys.exit(f"{f.relative_to(ROOT)} жок → адегенде: montaj.py anim {c['id'][:2]} --render")
+        _, _, dur = ffprobe(f)
+        rate = float(e.get("rate", 1))
+        room = round((dur - float(e.get("from", 0))) / rate, 2)
+        if e.get("d", 1) > room:
+            print(f"  anim {e['src']}: d {e['d']} → {room} (анимация ушунча созулат)")
+            e["d"] = room
+        e["box"], e["bg"] = c["box"], c["bg"]
+
+
 # ───────────────────────── render ─────────────────────────
 def true_peak(path):
     r = subprocess.run(["ffmpeg", "-nostdin", "-i", str(path), "-vn", "-af", "ebur128=peak=true",
@@ -741,6 +805,7 @@ def true_peak(path):
 def cmd_render(a):
     name = re.sub(r"[^\w.-]+", "_", a.name).strip("_") or "montaj"
     tl = load_json(WORK / "timeline.json")
+    anim_events(tl)
     if not (MOTION / "node_modules").exists():
         run(["npm", "install", "--no-audit", "--no-fund"], cwd=MOTION)
     if not sound_index():
@@ -822,6 +887,10 @@ def main():
     x = sp.add_parser("broll")
     x.add_argument("id")
     x.add_argument("--name")
+    x = sp.add_parser("anim")
+    x.add_argument("id", nargs="?", help="номери 1…32; жазбасаңыз — тизме")
+    x.add_argument("--name", help="бир анимациянын экинчи көчүрмөсү, мисалы 23b")
+    x.add_argument("--render", action="store_true")
     x = sp.add_parser("render")
     x.add_argument("--name", default="montaj")
     x.add_argument("--concurrency", type=int, default=0)
@@ -838,7 +907,7 @@ def main():
     x.add_argument("--desc", default="")
     a = p.parse_args()
     {"prepare": cmd_prepare, "cut": cmd_cut, "auto": cmd_auto, "render": cmd_render, "sfx": cmd_sfx, "drive": cmd_drive,
-     "check": cmd_check, "sounds": cmd_sounds, "broll": cmd_broll, "hero": cmd_hero, "find": cmd_find}[a.cmd](a)
+     "check": cmd_check, "sounds": cmd_sounds, "broll": cmd_broll, "hero": cmd_hero, "find": cmd_find, "anim": cmd_anim}[a.cmd](a)
 
 
 if __name__ == "__main__":
