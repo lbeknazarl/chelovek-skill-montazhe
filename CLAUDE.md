@@ -21,6 +21,10 @@
   `upload.wikimedia.org`, `remotion.media`, `fonts.googleapis.com`, `fonts.gstatic.com`,
   а также npm и pip.
 
+- Шрифты Google в облаке грузятся через прокси сессии: это делает `motion/remotion.config.ts` (сам, ничего не включать).
+  Ошибка шрифтов при рендере → проверь, что есть `/opt/pw-browsers/chromium_headless_shell` и задан `HTTPS_PROXY`;
+  браузер в другом месте → `MONTAJ_CHROME=<путь>`.
+
 ## Порядок работы
 1. **Видео из папки Drive** (обычный путь): `python3 scripts/montaj.py prepare --drive` — берёт новое видео
    (которое ещё не монтировали; уже смонтированные отмечены в `drive.json`; скрипт сам собирает отметки
