@@ -17,7 +17,7 @@
 - Если скачивание заблокировано, попроси пользователя (по-кыргызски) включить в настройках среды
   **Network access → Full**. Нужные адреса: `drive.google.com`, `drive.usercontent.google.com`,
   `*.googleusercontent.com`, `huggingface.co`, `*.huggingface.co`, `*.hf.co`, `us.aws.cdn.hf.co`, `cas-bridge.xethub.hf.co`,
-  `download.pytorch.org`, `mixkit.co`, `assets.mixkit.co`, `api.openverse.org`, `live.staticflickr.com`,
+  `download.pytorch.org`, `download-r2.pytorch.org`, `mixkit.co`, `assets.mixkit.co`, `api.openverse.org`, `live.staticflickr.com`,
   `upload.wikimedia.org`, `remotion.media`, `fonts.googleapis.com`, `fonts.gstatic.com`,
   а также npm и pip.
 
