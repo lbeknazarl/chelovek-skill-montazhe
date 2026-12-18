@@ -12,3 +12,4 @@ __pycache__/
 .DS_Store
 motion/public/broll/
 motion/public/hero_frame.jpg
+motion/public/anim/
