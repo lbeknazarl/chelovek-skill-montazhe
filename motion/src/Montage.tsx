@@ -18,13 +18,14 @@ import {palFor, Pal} from './palette';
 import {BwOverlay, Broll, Chat, GlassBack, GlassCard, List, VersusGlass, WINDOW} from './extras';
 import {HeroLook, lookOf, MultScene, SceneEv} from './mult';
 import {PaperWorld, paperOutfit} from './paper';
+import {Anim, isTall} from './anim';
 
 const MONT = loadMontserrat('normal', {weights: ['800'], subsets: ['cyrillic', 'cyrillic-ext', 'latin']}).fontFamily;
 const OSW = loadOswald('normal', {weights: ['700'], subsets: ['cyrillic', 'cyrillic-ext', 'latin']}).fontFamily;
 
 export type Word = {w: string; s: number; e: number};
 export type Ev = {
-	type: 'hook' | 'big' | 'title' | 'pill' | 'zoom' | 'sfx' | 'follow' | 'bw' | 'list' | 'broll' | 'card' | 'window' | 'chat' | 'scene' | 'versus';
+	type: 'hook' | 'big' | 'title' | 'pill' | 'zoom' | 'sfx' | 'follow' | 'bw' | 'list' | 'broll' | 'card' | 'window' | 'chat' | 'scene' | 'versus' | 'anim';
 	t: number;
 	d?: number;
 	text?: string;
@@ -37,13 +38,16 @@ export type Ev = {
 	y?: number; // 0 үстү … 1 асты
 	items?: string[]; // list, scene steps
 	times?: number[]; // list/steps: ар бир саптын убактысы (сөздүн s)
-	src?: string; // broll: motion/public/broll/<src>
+	src?: string; // broll: motion/public/broll/<src>; anim: motion/public/anim/<src>.mp4
 	from?: number; // broll: видеонун кайсы секундунан
 	icon?: string; // card: claude | folder | file
 	reply?: string; // chat: жооп
 	file?: string; // chat: файлдын аты
 	kind?: string; // scene: title | steps | chat | done | hero
-	mode?: 'full' | 'half' | 'side'; // scene
+	mode?: 'full' | 'half' | 'side' | 'pip'; // scene: full | half | side; anim: full | half | pip
+	rate?: number; // anim: ылдамдыгы (1 — кадимки)
+	box?: number[]; // anim: сүрөттүн орду (montaj.py кошот)
+	bg?: string; // anim: фондун түсү (montaj.py кошот)
 	pose?: string; // scene: wave | point | cheer | think | sad
 	curtain?: boolean; // paper: перде керек эмес болсо false
 	mark?: 'ok' | 'bad'; // scene icon: ✓ же ✗
@@ -85,6 +89,7 @@ const DEFAULT_SFX: Record<string, string | null> = {
 	chat: 'pop',
 	scene: 'whoosh',
 	versus: 'pop',
+	anim: 'whoosh',
 };
 
 const ease = Easing.bezier(0.33, 0, 0.2, 1);
@@ -332,7 +337,7 @@ function extraCues(e: Ev, style: string | undefined, vol: number): Cue[] {
 const Sounds: React.FC<{p: MontageProps; fps: number}> = ({p, fps}) => {
 	const list: Cue[] = [];
 	for (const e of p.events) {
-		const name = e.type === 'sfx' ? e.name ?? null : e.sfx === undefined ? DEFAULT_SFX[e.type] : e.sfx;
+		const name = e.type === 'sfx' ? e.name ?? null : e.sfx === undefined ? (e.type === 'anim' && e.mode === 'pip' ? 'pop' : DEFAULT_SFX[e.type]) : e.sfx;
 		if (name) list.push({name, t: e.t, vol: e.vol ?? SFX_VOL});
 		if (e.type === 'follow' && e.sfx !== null) list.push({name: 'tap', t: e.t + 0.7, vol: e.vol ?? SFX_VOL});
 		if (e.sfx !== null) list.push(...extraCues(e, p.style, e.vol ?? SFX_VOL));
@@ -375,7 +380,7 @@ export const Montage: React.FC<MontageProps> = (p) => {
 	const sceneMode = scene ? scene.mode ?? 'full' : null;
 	const blur = title ? interpolate((t - title.t) * fps, [0, 5], [0, 22], clamp) * interpolate((end(title) - t) * fps, [0, 4], [0, 1], clamp) : 0;
 	const winK = Math.max(0, ...p.events.filter((e) => e.type === 'window').map((e) => ramp(e, t)));
-	const halfK = Math.max(0, ...p.events.filter((e) => e.type === 'scene' && e.mode === 'half').map((e) => ramp(e, t, 0.3, 0.25)));
+	const halfK = Math.max(0, ...p.events.filter((e) => (e.type === 'scene' || e.type === 'anim') && e.mode === 'half').map((e) => ramp(e, t, 0.3, 0.25)));
 	const filters = [blur ? `blur(${blur}px)` : '', bw ? 'grayscale(1) contrast(1.12)' : ''].filter(Boolean).join(' ');
 	// видео терезеге кирет (window): өлчөмү жана тегерек бурчтары акырындап өзгөрөт
 	const cw = lerp(W, WINDOW.w, winK), ch = lerp(H, WINDOW.h, winK);
@@ -390,9 +395,11 @@ export const Montage: React.FC<MontageProps> = (p) => {
 	};
 	const panel = active(p.events, t, ['card', 'chat', 'versus']);
 	const brollOn = active(p.events, t, ['broll']);
-	const hideSubs = !!(big || title || follow || panel) || (sceneMode === 'full' && ['chat', 'steps'].includes(scene?.kind ?? ''));
+	const anim = active(p.events, t, ['anim']);
+	const animFull = !!anim && (isPaper || (anim.mode ?? 'full') === 'full');
+	const hideSubs = !!(big || title || follow || panel) || (animFull && isTall(anim as never)) || (sceneMode === 'full' && ['chat', 'steps'].includes(scene?.kind ?? ''));
 	// «Сулуулук»: видео-вставка учурунда субтитр баш тегерегинин астында
-	const subP = sceneMode === 'full' ? {...p, subY: 0.7} : halfK > 0.5 ? {...p, subY: 0.6} : brollOn && p.style === 'krasota' ? {...p, subY: 0.3} : p;
+	const subP = sceneMode === 'full' || animFull ? {...p, subY: 0.7} : halfK > 0.5 ? {...p, subY: Math.min(0.72, p.subY + 400 / H)} : brollOn && p.style === 'krasota' ? {...p, subY: 0.3} : p;
 
 	return (
 		<AbsoluteFill style={{background: isPaper ? pal.light : '#000'}}>
@@ -425,6 +432,9 @@ export const Montage: React.FC<MontageProps> = (p) => {
 				e.type === 'broll' && t >= e.t && t < end(e) ? <Broll key={i} e={e as never} t={t} fps={fps} circle={p.style === 'krasota'} zoom={z} /> : null,
 			)}
 			{!isPaper && scene ? <MultScene e={scene as SceneEv} t={t} fps={fps} pal={pal} look={look} /> : null}
+			{p.events.map((e, i) =>
+				e.type === 'anim' && t >= e.t && t < end(e) ? <Anim key={i} e={(isPaper ? {...e, mode: 'full'} : e) as never} t={t} fps={fps} pal={pal} /> : null,
+			)}
 			{!hideSubs ? (
 				kit ? <kit.Subtitle p={subP} t={t} fps={fps} accent={accent} pal={pal} /> : <Subtitle p={{...subP, accent}} t={t} fps={fps} />
 			) : null}
