@@ -7,6 +7,8 @@ if ! command -v ffmpeg >/dev/null; then
   (apt-get update -qq && apt-get install -y -qq ffmpeg >/dev/null) || \
   (sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg >/dev/null)
 fi
+# анимациялардагы эмодзи (🔥 🎉) үчүн шрифт
+(apt-get install -y -qq fonts-noto-color-emoji >/dev/null 2>&1 || sudo apt-get install -y -qq fonts-noto-color-emoji >/dev/null 2>&1) || true
 PIP="python3 -m pip install -q --break-system-packages"
 $PIP --index-url https://download.pytorch.org/whl/cpu torch torchaudio 2>/dev/null || \
   python3 -m pip install -q --index-url https://download.pytorch.org/whl/cpu torch torchaudio
