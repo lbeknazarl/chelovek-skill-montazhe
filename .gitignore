@@ -1,0 +1,14 @@
+# видео жана убактылуу файлдар репого түшпөйт (output/ гана жөнөтүлөт)
+input/*
+!input/.keep
+work/*
+!work/.keep
+models/
+motion/node_modules/
+motion/public/video.mp4
+motion/public/sounds/
+__pycache__/
+*.pyc
+.DS_Store
+motion/public/broll/
+motion/public/hero_frame.jpg
