@@ -7,6 +7,7 @@ import {loadFont as loadOswald} from '@remotion/google-fonts/Oswald';
 import {loadFont as loadInterTight} from '@remotion/google-fonts/InterTight';
 import type {Pal} from './palette';
 import {Thing, THINGS} from './things';
+import {faceRow, faceSize, headOff, FaceData, fitSize} from './layout';
 
 const SUB = {subsets: ['cyrillic', 'cyrillic-ext', 'latin'] as ('cyrillic' | 'cyrillic-ext' | 'latin')[]};
 const MONT = loadMontserrat('normal', {weights: ['600', '800'], ...SUB}).fontFamily;
@@ -49,7 +50,7 @@ export const List: React.FC<{e: XEv; t: number; fps: number; pal: Pal}> = ({e, t
 	const items = e.items ?? [];
 	const at = (k: number) => e.times?.[k] ?? e.t + (k * (e.d ?? 2)) / Math.max(1, items.length + 0.5);
 	return (
-		<div style={{position: 'absolute', left: 80, top: (e.y ?? 0.08) * H, opacity: edges(e, t, fps, 2, 4), fontFamily: MONT, fontWeight: 800,
+		<div data-q="list" style={{position: 'absolute', left: 90, top: (e.y ?? 0.08) * H, opacity: edges(e, t, fps, 2, 4), fontFamily: MONT, fontWeight: 800,
 			fontSize: 50, color: '#fff', textShadow: '0 4px 18px rgba(0,0,0,0.7)', lineHeight: 1.35}}>
 			{items.map((s, k) => {
 				const p = pop(t, at(k), fps);
@@ -66,11 +67,13 @@ export const List: React.FC<{e: XEv; t: number; fps: number; pal: Pal}> = ({e, t
 
 /* ── видео-вставка: толук экран; «Сулуулук» (krasota) стилинде — башы оң жактагы тегеректе ── */
 export const FACE_CIRCLE = {x: 690, y: 235, r: 150};
-export const Broll: React.FC<{e: XEv; t: number; fps: number; circle: boolean; zoom: number}> = ({e, t, fps, circle, zoom}) => {
+export const Broll: React.FC<{e: XEv; t: number; fps: number; circle: boolean; face?: FaceData; qa?: boolean}> = ({e, t, fps, circle, face, qa}) => {
 	const f0 = Math.round(e.t * fps);
 	const k = interpolate(t, [e.t, end(e)], [1.04, 1.1], clamp);
 	const C = FACE_CIRCLE;
-	const s = (0.95 * C.r * 2) / 540 / zoom; // баш ≈ 540 px
+	// тегерек чыныгы жүз боюнча: баш диаметрдин 80 %и, мурун ар дайым ортодо
+	const f = faceRow(face, t), ax = f[0] + headOff(face);
+	const s = Math.max((0.8 * C.r * 2) / faceSize(face), C.r / Math.max(1, Math.min(ax, 1080 - ax)));
 	return (
 		<>
 			<AbsoluteFill style={{opacity: edges(e, t, fps, 2, 2), transform: `scale(${k})`}}>
@@ -81,7 +84,7 @@ export const Broll: React.FC<{e: XEv; t: number; fps: number; circle: boolean; z
 							transform: `scale(${interpolate(t, [e.t, end(e)], [1, 1.06], clamp)})`}} />
 					</>
 				) : (
-					<Sequence from={f0} layout="none">
+					qa ? <AbsoluteFill /> : <Sequence from={f0} layout="none">
 						<OffthreadVideo src={staticFile(`broll/${e.src}`)} muted trimBefore={Math.round((e.from ?? 0) * fps)} style={{width: 1080, height: 1920, objectFit: 'cover'}} />
 					</Sequence>
 				)}
@@ -89,10 +92,12 @@ export const Broll: React.FC<{e: XEv; t: number; fps: number; circle: boolean; z
 			{circle ? (
 				<div style={{position: 'absolute', left: C.x, top: C.y, width: C.r * 2, height: C.r * 2, borderRadius: '50%', overflow: 'hidden',
 					border: '5px solid rgba(255,255,255,0.92)', boxShadow: '0 8px 30px rgba(0,0,0,0.45)', opacity: edges(e, t, fps, 3, 2)}}>
-					<div style={{position: 'absolute', left: C.r - 540 * s, top: C.r - 0.34 * 1920 * s, width: 1080 * s, height: 1920 * s}}>
-						<Sequence from={f0} layout="none">
-							<OffthreadVideo src={staticFile('video.mp4')} muted trimBefore={f0} style={{width: '100%', height: '100%'}} />
-						</Sequence>
+					<div style={{position: 'absolute', left: C.r - ax * s, top: Math.min(0, C.r * 1.08 - f[1] * s), width: 1080 * s, height: 1920 * s}}>
+						{qa ? null : (
+							<Sequence from={f0} layout="none">
+								<OffthreadVideo src={staticFile('video.mp4')} muted trimBefore={f0} style={{width: '100%', height: '100%'}} />
+							</Sequence>
+						)}
 					</div>
 				</div>
 			) : null}
@@ -139,12 +144,12 @@ export const GlassCard: React.FC<{e: XEv; t: number; fps: number; pal: Pal}> = (
 	const barC = e.bad ? RED : pal.a;
 	return (
 		<div style={{position: 'absolute', left: 0, right: 0, top: (e.y ?? 0.6) * H, display: 'flex', justifyContent: 'center', opacity: edges(e, t, fps, 3, 4)}}>
-			<div style={{...glassBox, borderRadius: 40, padding: '26px 30px', width: 760, display: 'flex', gap: 24, alignItems: 'center',
+			<div data-q="card" style={{...glassBox, borderRadius: 44, padding: '32px 34px', width: 730, marginRight: 100, display: 'flex', gap: 24, alignItems: 'center',
 				transform: `scale(${s})`, filter: blur ? `blur(${blur}px)` : undefined}}>
-				<Icon name={e.icon} pal={pal} s={92} />
+				<Icon name={e.icon} pal={pal} s={116} />
 				<div style={{flex: 1}}>
-					<div style={{fontFamily: MONT, fontWeight: 800, fontSize: 44, color: '#fff', lineHeight: 1.1}}>{e.text}</div>
-					{e.sub ? <div style={{fontFamily: MONT, fontWeight: 600, fontSize: 30, color: 'rgba(255,255,255,0.7)', marginTop: 6}}>{e.sub}</div> : null}
+					<div style={{fontFamily: MONT, fontWeight: 800, fontSize: fitSize(e.text ?? '', 60, 430, MONT), color: '#fff', lineHeight: 1.1, whiteSpace: 'nowrap'}}>{e.text}</div>
+					{e.sub ? <div style={{fontFamily: MONT, fontWeight: 600, fontSize: 42, color: 'rgba(255,255,255,0.85)', marginTop: 6}}>{e.sub}</div> : null}
 					<div style={{marginTop: 16, height: 10, borderRadius: 5, background: 'rgba(255,255,255,0.18)'}}>
 						<div style={{width: `${prog * 100}%`, height: 10, borderRadius: 5, background: barC, boxShadow: `0 0 16px ${barC}`}} />
 					</div>
@@ -168,14 +173,14 @@ export const VersusGlass: React.FC<{e: XEv; t: number; fps: number; pal: Pal}> =
 	const markAt = e.t + Math.min((e.d ?? 2) * 0.45, 1.0);
 	const marked = t >= markAt;
 	return (
-		<div style={{position: 'absolute', left: 70, right: 70, top: (e.y ?? 0.56) * H, display: 'flex', gap: 30, justifyContent: 'center', opacity: edges(e, t, fps, 3, 4)}}>
+		<div style={{position: 'absolute', left: 90, right: 210, top: (e.y ?? 0.56) * H, display: 'flex', gap: 30, justifyContent: 'center', opacity: edges(e, t, fps, 3, 4)}}>
 			{[a, b].map((txt, i) => {
 				const ok = i === win;
 				const s = pop(t, e.t + i * 0.12, fps) * (marked ? (ok ? 1.06 : 0.92) : 1);
 				return (
-					<div key={i} style={{...glassBox, flex: 1, borderRadius: 40, padding: '34px 20px', textAlign: 'center', transform: `scale(${s})`, opacity: marked && !ok ? 0.55 : 1,
+					<div key={i} data-q="card" style={{...glassBox, flex: 1, borderRadius: 40, padding: '34px 20px', textAlign: 'center', transform: `scale(${s})`, opacity: marked && !ok ? 0.55 : 1,
 						border: marked && ok ? `2px solid ${pal.a}` : glassBox.border, position: 'relative'}}>
-						<div style={{fontFamily: MONT, fontWeight: 800, fontSize: Math.min(64, 560 / Math.max(1, txt.length)), color: '#fff'}}>{txt}</div>
+						<div style={{fontFamily: MONT, fontWeight: 800, fontSize: fitSize(txt, 72, 320, MONT), color: '#fff'}}>{txt}</div>
 						{marked ? (
 							<div style={{position: 'absolute', right: -14, top: -22, width: 70, height: 70, borderRadius: 35, background: ok ? pal.a : '#E5484D', display: 'flex',
 								alignItems: 'center', justifyContent: 'center', transform: `scale(${pop(t, markAt + (ok ? 0 : 0.2), fps)})`}}>
@@ -193,7 +198,6 @@ export const VersusGlass: React.FC<{e: XEv; t: number; fps: number; pal: Pal}> =
 };
 
 /* ── айнек терезенин фону (видео терезеге кирет — Montage.tsx) ── */
-export const WINDOW = {x: 150, y: 430, w: 780, h: 1060, r: 54};
 export const GlassBack: React.FC<{t: number; pal: Pal}> = ({t, pal}) => (
 	<AbsoluteFill style={{background: `radial-gradient(120% 70% at 70% 35%, ${pal.ink} 0%, #05070C 62%)`}}>
 		{[0, 1, 2, 3, 4].map((i) => (
@@ -218,14 +222,14 @@ export const Chat: React.FC<{e: XEv; t: number; fps: number; pal: Pal; light?: b
 	const bubble = light ? '#F1F1F4' : 'rgba(255,255,255,0.1)';
 	const s = spring({frame: (t - e.t) * fps, fps, config: {damping: 16, stiffness: 220}, from: 0.9, to: 1});
 	return (
-		<div style={{position: 'absolute', left: 90, right: 90, top: (e.y ?? 0.56) * H, opacity: edges(e, t, fps, 4, 4), transform: `scale(${s})`}}>
-			<div style={{...(light ? {background: '#fff', boxShadow: '0 30px 80px rgba(0,0,0,0.35)'} : glassBox), borderRadius: 44, padding: 28, minHeight: 380, position: 'relative', fontFamily: MONT}}>
+		<div style={{position: 'absolute', left: 90, right: 210, top: (e.y ?? 0.56) * H, opacity: edges(e, t, fps, 4, 4), transform: `scale(${s})`}}>
+			<div style={{...(light ? {background: '#fff', boxShadow: '0 30px 80px rgba(0,0,0,0.35)'} : glassBox), borderRadius: 44, padding: 28, minHeight: 380, position: 'relative', fontFamily: MONT}} data-q="card">
 				<div style={{display: 'flex', alignItems: 'center', gap: 16, marginBottom: 20}}>
 					<Icon name="claude" pal={pal} s={54} />
-					<div style={{fontWeight: 800, fontSize: 34, color: fg}}>Claude</div>
+					<div style={{fontWeight: 800, fontSize: 44, color: fg}}>Claude</div>
 				</div>
 				{n > 0 ? (
-					<div style={{marginLeft: 'auto', width: 'fit-content', maxWidth: '86%', padding: '16px 24px', borderRadius: 28, fontWeight: 800, fontSize: 36,
+					<div style={{marginLeft: 'auto', width: 'fit-content', maxWidth: '86%', padding: '16px 24px', borderRadius: 28, fontWeight: 800, fontSize: 48,
 						background: sent ? pal.deep : bubble, color: sent ? '#fff' : fg, transform: `scale(${sent ? pop(t, e.t + 0.35 + tType, fps) : 1})`, transformOrigin: '100% 50%'}}>
 						{sent ? msg : msg.slice(0, n)}
 						{!sent && Math.floor(t * 4) % 2 === 0 ? <span style={{color: pal.a}}>|</span> : null}
@@ -233,7 +237,7 @@ export const Chat: React.FC<{e: XEv; t: number; fps: number; pal: Pal; light?: b
 				) : null}
 				{t >= tRep && (e.reply || e.file) ? (
 					<div style={{marginTop: 18, width: 'fit-content', maxWidth: '90%', padding: '16px 24px', borderRadius: 28, background: bubble, color: fg,
-						fontWeight: 600, fontSize: 32, transform: `scale(${pop(t, tRep, fps)})`, transformOrigin: '0% 50%'}}>
+						fontWeight: 600, fontSize: 46, transform: `scale(${pop(t, tRep, fps)})`, transformOrigin: '0% 50%'}}>
 						{e.reply ? <div>{e.reply}</div> : null}
 						{e.file ? (
 							<div style={{marginTop: e.reply ? 12 : 0}}>

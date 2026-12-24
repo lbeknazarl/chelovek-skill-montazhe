@@ -13,6 +13,7 @@ import {loadFont as loadCaveat} from '@remotion/google-fonts/Caveat';
 import type {Pal} from './palette';
 import type {Look} from './mult/hero';
 import {MultScene} from './mult';
+import {textW, fitSize} from './layout';
 
 const SUB = {subsets: ['cyrillic', 'cyrillic-ext', 'latin'] as ('cyrillic' | 'cyrillic-ext' | 'latin')[]};
 const MONT = loadMontserrat('normal', {weights: ['800'], ...SUB}).fontFamily;
@@ -39,6 +40,7 @@ export type StyleKit = {
 	Big: React.FC<EvProps>;
 	Title: React.FC<EvProps>;
 	Overlay?: React.FC;
+	bigY?: number; // чоң сөздүн орду (жүзгө тийсе Montage өзү жылдырат)
 };
 
 const end = (e: Ev) => e.t + (e.d ?? 1);
@@ -60,6 +62,7 @@ const fit = (text: string, max: number, width: number, k: number) => Math.min(ma
 const glowDark = '0 6px 30px rgba(0,0,0,0.55), 0 2px 6px rgba(0,0,0,0.5)';
 const coach: StyleKit = {
 	accent: '#F5D24F',
+	bigY: 0.068,
 	zoom: [1.08, 1.16],
 	Subtitle: ({p, t, fps, accent}) => {
 		const i = currentWord(p, t);
@@ -68,8 +71,8 @@ const coach: StyleKit = {
 		const text = w.w.toUpperCase();
 		const s = interpolate((t - w.s) * fps, [0, 3], [0.85, 1], {...clamp, easing: ease});
 		return (
-			<div style={{position: 'absolute', left: 70, right: 70, top: p.subY * H, textAlign: 'center', fontFamily: MONT, fontWeight: 800,
-				fontSize: fit(text, 66, 900, 0.68), color: accent, textShadow: glowDark, transform: `scale(${s})`}}>
+			<div data-q="sub" style={{position: 'absolute', left: 140, right: 140, top: p.subY * H, textAlign: 'center', whiteSpace: 'nowrap', fontFamily: MONT, fontWeight: 800,
+				fontSize: fitSize(text, 70, 660, MONT), color: accent, textShadow: glowDark, transform: `scale(${s})`}}>
 				{text}
 			</div>
 		);
@@ -81,10 +84,10 @@ const coach: StyleKit = {
 		const top = (e.sub ?? '').toUpperCase();
 		const main = (e.text ?? '').toUpperCase();
 		return (
-			<div style={{position: 'absolute', left: 50, right: 50, top: (e.y ?? 0.068) * H, textAlign: 'center', fontFamily: OSW, fontWeight: 700,
+			<div data-q="big" style={{position: 'absolute', left: 140, right: 140, top: (e.y ?? 0.068) * H, textAlign: 'center', fontFamily: OSW, fontWeight: 700,
 				lineHeight: 0.92, opacity: fadeEdges(e, t, fps, 1, 3), textShadow: glowDark}}>
-				{top ? <div style={{fontSize: fit(top, 115, 960, 0.6), color: '#fff', transform: `scale(${a})`}}>{top}</div> : null}
-				<div style={{fontSize: fit(main, 205, 940, 0.6), color: accent, transform: `scale(${f >= 3 ? b : 0})`}}>{main}</div>
+				{top ? <div style={{whiteSpace: 'nowrap', fontSize: fitSize(top, 105, 660, OSW, 700), color: '#fff', transform: `scale(${a})`}}>{top}</div> : null}
+				<div style={{whiteSpace: 'nowrap', fontSize: fitSize(main, 190, 660, OSW, 700), color: accent, transform: `scale(${f >= 3 ? b : 0})`}}>{main}</div>
 			</div>
 		);
 	},
@@ -115,19 +118,37 @@ const glassBox: React.CSSProperties = {
 	border: '1.5px solid rgba(255,255,255,0.35)',
 	boxShadow: '0 20px 60px rgba(0,0,0,0.30), inset 0 1px 0 rgba(255,255,255,0.35)',
 };
+/** сөздөр топ-топ: 3 сөзгө чейин, бирок плашка 670 px'тен ашпайт (Reels иконкаларына тийбейт) жана тыныгуудан өтпөйт — кадрдан чыкпайт */
+const chunkCache = new WeakMap<Word[], {a0: number; a1: number; size: number}[]>();
+function chunkAt(words: Word[], i: number) {
+	let L = chunkCache.get(words);
+	if (!L) {
+		L = [];
+		const wd = (a: number, b: number) => textW(words.slice(a, b).map((w) => w.w).join(' '), 62, INTER) + (b - a - 1) * 6;
+		for (let a = 0; a < words.length; ) {
+			let b = a + 1;
+			while (b < words.length && b - a < 3 && wd(a, b + 1) <= 555 && words[b].s - words[b - 1].e < 0.35 && !/[.!?…]$/.test(words[b - 1].w)) b++;
+			L.push({a0: a, a1: b, size: Math.min(62, (62 * 555) / wd(a, b))});
+			a = b;
+		}
+		if (typeof document !== 'undefined' && document.fonts.check(`800 62px ${INTER}`, 'Аө')) chunkCache.set(words, L); // шрифт жүктөлө электе туурасы туура эмес
+	}
+	return L.find((c) => i >= c.a0 && i < c.a1)!;
+}
 const glass: StyleKit = {
+	bigY: 0.58,
 	accent: '#4FC3F7',
 	zoom: [1.07, 1.14],
 	Subtitle: ({p, t, fps}) => {
 		const i = currentWord(p, t);
 		if (i < 0) return null;
-		const a0 = i - (i % 3);
-		const chunk = p.words.slice(a0, Math.min(p.words.length, a0 + 3)).filter((w, k) => a0 + k <= i);
+		const {a0, a1, size} = chunkAt(p.words, i);
+		const chunk = p.words.slice(a0, a1).filter((w, k) => a0 + k <= i);
 		const plate = spring({frame: (t - p.words[a0].s) * fps, fps, config: {damping: 16, stiffness: 220}});
 		return (
 			<div style={{position: 'absolute', left: 0, right: 0, top: p.subY * H, display: 'flex', justifyContent: 'center'}}>
-				<div style={{...glassBox, borderRadius: 34, padding: '18px 34px', display: 'flex', gap: 18, transform: `scale(${0.9 + 0.1 * plate})`,
-					fontFamily: INTER, fontWeight: 800, fontSize: 60, color: '#fff', maxWidth: 940}}>
+				<div data-q="sub" style={{...glassBox, borderRadius: 34, padding: '18px 34px', display: 'flex', gap: 18, whiteSpace: 'nowrap', transform: `scale(${0.9 + 0.1 * plate})`,
+					fontFamily: INTER, fontWeight: 800, fontSize: size, color: '#fff'}}>
 					{chunk.map((w, k) => {
 						const f = (t - w.s) * fps;
 						const blur = interpolate(f, [0, 5], [14, 0], clamp);
@@ -151,27 +172,14 @@ const glass: StyleKit = {
 		return (
 			<div style={{position: 'absolute', left: 0, right: 0, top: (e.y ?? 0.42) * H, display: 'flex', justifyContent: 'center',
 				opacity: fadeEdges(e, t, fps, 2, 3)}}>
-				<div style={{...glassBox, borderRadius: 48, padding: '30px 56px 36px', textAlign: 'center', transform: `scale(${s})`, filter: `blur(${blur}px)`}}>
+				<div data-q="big" style={{...glassBox, borderRadius: 48, padding: '30px 56px 36px', textAlign: 'center', transform: `scale(${s})`, filter: `blur(${blur}px)`}}>
 					{e.sub ? <div style={{fontFamily: INTER, fontWeight: 700, fontSize: 46, color: accent, marginBottom: 6}}>{e.sub}</div> : null}
-					<div style={{fontFamily: OSW, fontWeight: 700, fontSize: fit(main, 190, 860, 0.52), lineHeight: 1, color: '#fff'}}>{main}</div>
+					<div style={{fontFamily: OSW, fontWeight: 700, fontSize: fitSize(main, 180, 545, OSW, 700), lineHeight: 1, color: '#fff', whiteSpace: 'nowrap'}}>{main}</div>
 				</div>
 			</div>
 		);
 	},
-	Title: ({e, t, fps, accent}) => {
-		const f = (t - e.t) * fps;
-		const s = spring({frame: f, fps, config: {damping: 16, stiffness: 200}, from: 0.85, to: 1});
-		return (
-			<AbsoluteFill style={{justifyContent: 'center', alignItems: 'center', opacity: fadeEdges(e, t, fps, 5, 4)}}>
-				<div style={{...glassBox, borderRadius: 56, padding: '56px 64px', textAlign: 'center', transform: `scale(${s})`, maxWidth: 900}}>
-					<div style={{fontFamily: INTER, fontWeight: 800, fontSize: fit(e.text ?? '', 120, 780, 0.6), lineHeight: 1.05, color: '#fff', whiteSpace: 'pre-line'}}>
-						{e.text}
-					</div>
-					{e.sub ? <div style={{fontFamily: INTER, fontWeight: 700, fontSize: 54, color: accent, marginTop: 20}}>{e.sub}</div> : null}
-				</div>
-			</AbsoluteFill>
-		);
-	},
+	Title: () => null, // title → stage (жүз терезеде калат), Montage.tsx
 };
 
 // ═════════ 4. НЕОН: кызыл неон, каллиграфия, кадр караңгыраак ═════════
@@ -189,8 +197,8 @@ const neon: StyleKit = {
 		const w = p.words[i];
 		const text = w.w.toUpperCase();
 		return (
-			<div style={{position: 'absolute', left: 70, right: 70, top: p.subY * H, textAlign: 'center', fontFamily: MONT, fontWeight: 800,
-				fontSize: fit(text, 84, 900, 0.68), color: '#fff', textShadow: neonGlow(accent), opacity: flicker((t - w.s) * fps)}}>
+			<div data-q="sub" style={{position: 'absolute', left: 140, right: 140, top: p.subY * H, textAlign: 'center', whiteSpace: 'nowrap', fontFamily: MONT, fontWeight: 800,
+				fontSize: fitSize(text, 84, 660, MONT), color: '#fff', textShadow: neonGlow(accent), opacity: flicker((t - w.s) * fps)}}>
 				{text}
 			</div>
 		);
@@ -199,27 +207,15 @@ const neon: StyleKit = {
 		const f = (t - e.t) * fps;
 		const main = e.text ?? '';
 		return (
-			<div style={{position: 'absolute', left: 40, right: 40, top: (e.y ?? 0.5) * H, textAlign: 'center', opacity: flicker(f) * fadeEdges(e, t, fps, 1, 3)}}>
+			<div data-q="big" style={{position: 'absolute', left: 140, right: 140, top: (e.y ?? 0.5) * H, textAlign: 'center', opacity: flicker(f) * fadeEdges(e, t, fps, 1, 3)}}>
 				{e.sub ? <div style={{fontFamily: MONT, fontWeight: 800, fontSize: 52, color: '#fff', textShadow: neonGlow(accent), marginBottom: 4}}>{e.sub.toUpperCase()}</div> : null}
-				<div style={{fontFamily: CAVEAT, fontWeight: 700, fontSize: fit(main, 230, 980, 0.42), lineHeight: 1, color: '#fff', textShadow: neonGlow(accent)}}>
+				<div style={{fontFamily: CAVEAT, whiteSpace: 'nowrap', fontWeight: 700, fontSize: fitSize(main, 220, 660, CAVEAT, 700), lineHeight: 1, color: '#fff', textShadow: neonGlow(accent)}}>
 					{main}
 				</div>
 			</div>
 		);
 	},
-	Title: ({e, t, fps, accent}) => {
-		const f = (t - e.t) * fps;
-		return (
-			<AbsoluteFill style={{background: 'rgba(0,0,0,0.72)', justifyContent: 'center', alignItems: 'center', opacity: fadeEdges(e, t, fps, 2, 3)}}>
-				<div style={{textAlign: 'center', opacity: flicker(f - 2)}}>
-					<div style={{fontFamily: CAVEAT, fontWeight: 700, fontSize: fit(e.text ?? '', 220, 960, 0.42), lineHeight: 1, color: '#fff',
-						textShadow: neonGlow(accent), whiteSpace: 'pre-line'}}>{e.text}</div>
-					<div style={{margin: '26px auto 0', width: 420, height: 8, borderRadius: 8, background: '#fff', boxShadow: neonGlow(accent)}} />
-					{e.sub ? <div style={{fontFamily: MONT, fontWeight: 800, fontSize: 54, color: '#fff', textShadow: neonGlow(accent), marginTop: 30}}>{e.sub}</div> : null}
-				</div>
-			</AbsoluteFill>
-		);
-	},
+	Title: () => null, // title → stage (жүз терезеде калат), Montage.tsx
 };
 
 // ═════════ 5. КРАСОТА: 3 шрифт (Inter Tight / Cormorant курсив / Bad Script сары), жумшак наезд ═════════
@@ -227,34 +223,31 @@ const softShadow = '0 4px 22px rgba(0,0,0,0.45)';
 const Stack: React.FC<{e: Ev; accent: string; align?: 'center' | 'left'}> = ({e, accent, align = 'center'}) => (
 	<div style={{textAlign: align, textShadow: softShadow, color: '#fff'}}>
 		{e.sub ? <div style={{fontFamily: TIGHT, fontWeight: 600, fontSize: 50, letterSpacing: 1}}>{e.sub}</div> : null}
-		<div style={{fontFamily: CORM, fontStyle: 'italic', fontWeight: 600, fontSize: fit(e.text ?? '', 135, 940, 0.45), lineHeight: 1}}>{e.text}</div>
+		<div style={{fontFamily: CORM, fontStyle: 'italic', fontWeight: 600, whiteSpace: 'nowrap', fontSize: fitSize(e.text ?? '', 135, 660, CORM, 600, 'italic'), lineHeight: 1}}>{e.text}</div>
 		{e.line3 ? <div style={{fontFamily: BAD, fontSize: 70, color: accent, marginTop: 4}}>{e.line3}</div> : null}
 	</div>
 );
 const krasota: StyleKit = {
 	accent: '#F5D24F',
+	bigY: 0.068,
 	zoom: [1.06, 1.13],
 	Subtitle: ({p, t}) => {
 		const i = currentWord(p, t);
 		if (i < 0) return null;
 		const text = p.words[i].w;
 		return (
-			<div style={{position: 'absolute', left: 90, right: 90, top: (p.subY - 0.02) * H, textAlign: 'center', fontFamily: TIGHT, fontWeight: 600,
-				fontSize: fit(text, 70, 880, 0.6), color: '#fff', textShadow: softShadow}}>
+			<div data-q="sub" style={{position: 'absolute', left: 140, right: 140, whiteSpace: 'nowrap', top: p.subY * H, textAlign: 'center', fontFamily: TIGHT, fontWeight: 600,
+				fontSize: fitSize(text, 70, 660, TIGHT, 600), color: '#fff', textShadow: softShadow}}>
 				{text}
 			</div>
 		);
 	},
 	Big: ({e, t, fps, accent}) => (
-		<div style={{position: 'absolute', left: 60, right: 60, top: (e.y ?? 0.065) * H, opacity: fadeEdges(e, t, fps, 1, 3)}}>
+		<div data-q="big" style={{position: 'absolute', left: 140, right: 140, top: (e.y ?? 0.065) * H, opacity: fadeEdges(e, t, fps, 1, 3)}}>
 			<Stack e={e} accent={accent} />
 		</div>
 	),
-	Title: ({e, t, fps, accent}) => (
-		<AbsoluteFill style={{background: 'rgba(0,0,0,0.5)', justifyContent: 'center', alignItems: 'center', opacity: fadeEdges(e, t, fps, 4, 4)}}>
-			<Stack e={{...e, sub: e.sub, line3: e.line3}} accent={accent} />
-		</AbsoluteFill>
-	),
+	Title: () => null, // title → stage (жүз терезеде калат), Montage.tsx
 };
 
 // ═════════ 6. МУЛЬТ: Oswald + кара контур, «кулап түшкөн» сөздөр, толук экран — мульт сахна ═════════
@@ -269,10 +262,10 @@ const mult: StyleKit = {
 		const text = w.w.toUpperCase();
 		const f = (t - w.s) * fps;
 		const sy = interpolate(f, [0, 2, 4, 6], [0.6, 1.15, 0.94, 1], clamp);
-		const size = fit(text, 104, 900, 0.5);
+		const size = fitSize(text, 104, 660, OSW, 700);
 		const key = text.length >= 6 || /\d/.test(text);
 		return (
-			<div style={{position: 'absolute', left: 70, right: 70, top: p.subY * H, textAlign: 'center', fontFamily: OSW, fontWeight: 700, fontSize: size,
+			<div data-q="sub" style={{position: 'absolute', left: 140, right: 140, whiteSpace: 'nowrap', top: p.subY * H, textAlign: 'center', fontFamily: OSW, fontWeight: 700, fontSize: size,
 				color: key ? accent : '#fff', transform: `scaleY(${sy}) rotate(-2deg)`, transformOrigin: '50% 100%', ...multStroke(Math.round(size * 0.1), pal.ink)}}>
 				{text}
 			</div>
@@ -283,9 +276,9 @@ const mult: StyleKit = {
 		const drop = interpolate(f, [0, 6, 9, 12], [-420, 20, -8, 0], {...clamp, easing: Easing.out(Easing.quad)});
 		const sy = interpolate(f, [5, 7, 11], [1, 0.8, 1], clamp);
 		const main = (e.text ?? '').toUpperCase();
-		const size = fit(main, 230, 940, 0.5);
+		const size = fitSize(main, 210, 660, OSW, 700);
 		return (
-			<div style={{position: 'absolute', left: 50, right: 50, top: (e.y ?? 0.1) * H, textAlign: 'center', opacity: fadeEdges(e, t, fps, 1, 3)}}>
+			<div data-q="big" style={{position: 'absolute', left: 140, right: 140, top: (e.y ?? 0.1) * H, textAlign: 'center', opacity: fadeEdges(e, t, fps, 1, 3)}}>
 				<div style={{fontFamily: OSW, fontWeight: 700, fontSize: size, lineHeight: 1, color: accent, transform: `translateY(${drop}px) scaleY(${sy}) rotate(-3deg)`,
 					transformOrigin: '50% 100%', ...multStroke(Math.round(size * 0.06), pal.ink)}}>{main}</div>
 				{e.sub ? <div style={{fontFamily: CAVEAT, fontWeight: 700, fontSize: 80, color: '#fff', transform: 'rotate(-4deg)', textShadow: `0 4px 0 ${pal.ink}`}}>{e.sub}</div> : null}
