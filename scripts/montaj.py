@@ -51,6 +51,7 @@ POST_PAD = 0.05   # с: запас после конца слова (после 
 MAX_EXT_END = 0.25  # с: насколько можно продлить конец слова по спектру (глухие окончания т, п, к, с)
 MAX_EXT_START = 0.12
 
+sys.path.insert(0, str(ROOT / "scripts"))
 sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 
 
@@ -61,7 +62,7 @@ def run(cmd, cwd=ROOT, **kw):
 
 def ffprobe(path):
     out = subprocess.check_output(["ffprobe", "-v", "error", "-show_entries",
-                                   "stream=codec_type,width,height,color_transfer,color_space:format=duration",
+                                   "stream=codec_type,width,height,r_frame_rate,color_transfer,color_space:format=duration",
                                    "-of", "json", str(path)])
     j = json.loads(out)
     v = next((s for s in j["streams"] if s["codec_type"] == "video"), None)
@@ -301,7 +302,7 @@ def refine_edges(words, audio):
     h_thr = h_floor + 0.45 * (h_top - h_floor)
     n = len(voice)
     out = []
-    for w in words:
+    for wi, w in enumerate(words):
         s, e = w["s"], w["e"]
         a_, b_ = max(0, int(s * 100)), min(n, max(int(e * 100), int(s * 100) + 1))
         # порог от громкости самого слова: эхо комнаты и шум после слова — не продолжение слова
@@ -311,7 +312,7 @@ def refine_edges(words, audio):
         # конец: если модель поставила его в тишине — назад до звука, иначе вперёд, пока звучит голос
         k = min(n - 1, int(e * 100))
         if not loud(k):
-            lim = max(a_ + 1, int((e - 0.3) * 100))
+            lim = max(a_ + 1, int((e - 0.06) * 100))  # глубже нельзя: перед «д, т, к, п» в конце слова тишина — это не пауза
             while k > lim and not loud(k - 1):
                 k -= 1
         else:
@@ -321,6 +322,17 @@ def refine_edges(words, audio):
             lim2 = min(n - 1, k + 15)  # глухой хвост ≤ 0,15 с
             while k < lim2 and hiss[k] > ht:
                 k += 1
+        # взрывной согласный в конце («Claude», «нейросеть»): смычка-тишина, потом щелчок — он тоже часть слова
+        # (щелчок — это резкий подъём ≥ 9 дБ после тишины; ровный уличный шум так не звучит)
+        stop = min(n - 1, k + 12, int(words[wi + 1]["s"] * 100) - 2 if wi + 1 < len(words) else n - 1)
+        for i in range(k + 1, stop):
+            up_h, up_v = hiss[i] - hiss[k:i + 1].min(), voice[i] - voice[k:i + 1].min()
+            if (up_h >= 9 and hiss[i] > ht - 6) or (up_v >= 9 and voice[i] > vt - 3):
+                top_h, top_v = hiss[i], voice[i]
+                while i < stop and (hiss[i] > top_h - 8 or voice[i] > top_v - 8) and i < k + 12:
+                    i += 1
+                k = i
+                break
         e2 = k / 100
         # начало: так же — вперёд из тишины или назад, пока звучит
         j = max(0, int(s * 100))
@@ -392,23 +404,25 @@ def cmd_cut(a):
         wf.setframerate(SR)
         wf.writeframes((np.clip(joined, -1, 1) * 32767).astype(np.int16).tobytes())
 
-    # видео: один проход из исходника — fps 30, кадры по номерам, кроп 9:16, цвет Rec.709
+    # видео: один проход из исходника — лицо закреплено по носу (face.py), 9:16, цвет Rec.709
+    import face
     v, _, _ = ffprobe(src)
     hdr = (v.get("color_transfer") or "") in ("arib-std-b67", "smpte2084")
-    sel = "+".join(f"between(n\\,{fa}\\,{fb - 1})" for fa, fb in fsegs)
     color = ("zscale=t=linear:npl=100,format=gbrpf32le,zscale=p=bt709,tonemap=hable:desat=0,"
              "zscale=t=bt709:m=bt709:r=tv,format=yuv420p," if hdr else "")
     speed = a.speed
-    vf = (f"[0:v]fps={FPS},select='{sel}',setpts=N/{FPS}/TB,{color}"
-          f"scale={W}:{H}:force_original_aspect_ratio=increase:out_color_matrix=bt709,crop={W}:{H},"
-          f"setpts=PTS/{speed},fps={FPS},format=yuv420p[v]")
-    af = (f"[1:a]atempo={speed},highpass=f=70,"
+    num, den = (v.get("r_frame_rate") or "30/1").split("/")
+    af = (f"atempo={speed},highpass=f=70,"
           "acompressor=threshold=-20dB:ratio=3:attack=5:release=80:makeup=2,"
-          "loudnorm=I=-13:TP=-1.5:LRA=7,aresample=48000[a]")
-    run(["ffmpeg", "-y", "-v", "error", "-stats", "-i", src, "-i", raw, "-filter_complex", vf + ";" + af,
-         "-map", "[v]", "-map", "[a]", "-c:v", "libx264", "-preset", "veryfast", "-crf", "17",
-         "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709",
-         "-c:a", "aac", "-b:a", "256k", "-ac", "2", "-shortest", "-movflags", "+faststart", WORK / "cut.mp4"])
+          "loudnorm=I=-13:TP=-1.5:LRA=7,aresample=48000")
+    hook = 0.0 if a.no_cut else (words[0]["e"] - fsegs[0][0] / FPS) / speed
+    _, fj = face.render(src, WORK / "cut.mp4", [(x / FPS, y / FPS) for x, y in fsegs], speed, float(num) / float(den or 1),
+                        (min(v["width"], v["height"]), max(v["width"], v["height"])), color, min(max(hook, 0.4), 1.2),
+                        ["-i", str(raw), "-map", "0:v", "-map", "1:a", "-af", af, "-c:a", "aac", "-b:a", "256k", "-ac", "2", "-shortest"])
+    if fj:
+        save_json(WORK / "face.json", fj)
+    else:
+        (WORK / "face.json").unlink(missing_ok=True)
 
     # слова на новых часах
     starts, acc = [], 0
@@ -454,6 +468,8 @@ def cmd_auto(a):
         tl["style"] = a.style
     if a.palette:
         tl["palette"] = a.palette
+    if a.plain:
+        tl["plain"] = True
     old = WORK / "timeline.json"
     if old.exists() and not a.force:
         sys.exit("work/timeline.json бар — үстүнөн жазуу үчүн --force кошуңуз.")
@@ -792,6 +808,142 @@ def anim_events(tl):
         e["box"], e["bg"] = c["box"], c["bg"]
 
 
+# ───────────────────────── qa: роликти жөнөтүүдөн мурунку текшерүү ─────────────────────────
+VISUAL = {"big", "title", "pill", "list", "broll", "card", "chat", "versus", "scene", "anim", "stage", "follow"}
+QA_TEXT = {
+    "face": "жүздү жаап турат ({v} %)", "head": "башты жаап турат ({v} %)",
+    "edge": "кадрдын/Reels чегинен чыгып турат ({v})", "icons": "Reels'тин оң жактагы иконкаларынын астында ({v})",
+    "small": "текст өтө майда ({v} px, керек ≥ 40)", "cut": "терезеде жүз кесилип калды ({v} %)"}
+QA_FIX = {
+    "face": "y'ти алып сал (өзү ылдый түшөт) же stage'ге өткөр", "head": "y'ти алып сал же текстти кыскарт",
+    "edge": "текстти кыскарт", "icons": "текстти кыскарт же тар карта кыл",
+    "small": "текстти кыскарт (1–3 сөз) же stage кыл (чат болсо — kind: talk), mode:over болбосун", "cut": "face: башка терезе танда"}
+
+
+def look_of(e):
+    """Окуя көзгө эмне болуп көрүнөт — бирдейлери катар турбасын."""
+    if e["type"] in ("stage", "scene"):
+        k = "/".join(str(e.get(x, "")) for x in ("kind", "name") if e.get(x))
+        return f"{e['type']}:{k or 'title'}" + (f"/{e['pose']}" if e.get("pose") else "")
+    if e["type"] == "title":
+        return "stage:title"
+    return f"{e['type']}:{e.get('src', '')}" if e["type"] in ("anim", "broll") else e["type"]
+
+
+def qa_plan(tl):
+    """Эрежелер: ар ойго өз сахнасы, бирдейи катар эмес, бош жер жок, автор көрүнүп турсун."""
+    err, warn = [], []
+    dur, style = tl["duration"], tl.get("style")
+    if tl.get("plain"):  # окуучу өзү «жөн гана субтитр» деген
+        return err, warn
+    vis = sorted((e for e in tl["events"] if e["type"] in VISUAL), key=lambda e: e["t"])
+    end = lambda e: e["t"] + float(e.get("d", 1)) if e["type"] != "follow" else dur  # noqa: E731
+    count = {}
+    for i, e in enumerate(vis):
+        k = look_of(e)
+        count[k] = count.get(k, 0) + 1
+        if i and look_of(vis[i - 1]) == k and k != "big" and e["type"] != "broll":
+            err.append(f"{e['t']:.1f} с: «{k}» эки жолу катары менен — экинчисине башка сахна ойлоп тап")
+        if e["type"] == "stage" and e.get("face") in ("right", "left") and not e.get("side"):
+            err.append(f"{e['t']:.1f} с: face: {e['face']} болсо, жанына side: «чоң сөз» жаз — болбосо жарымы бош калат")
+        if e["type"] == "stage" and e.get("kind") in ("prices", "steps", "flow") and e.get("times") and e["times"][0] - e["t"] > 0.5:
+            err.append(f"{e['t']:.1f} с: сахна ачылды, бирок биринчи нерсе {e['times'][0] - e['t']:.1f} с кийин чыгат — t'ни {e['times'][0] - 0.2:.2f} кыл же биринчи times'ты эрте кой")
+        if e["type"] == "stage" and float(e.get("d", 1)) < 1.2:
+            err.append(f"{e['t']:.1f} с: «{k}» өтө кыска ({e.get('d', 1)} с) — 1,2 секунддан кем болбосун")
+        if e["type"] in ("stage", "scene", "card", "versus", "chat") and e["t"] > dur - 0.6:
+            err.append(f"{e['t']:.1f} с: «{k}» роликтин эң аягында — көрүнбөй калат")
+        for b in vis[i + 1:]:
+            if b["t"] < end(e) - 0.05 and e["type"] != "list" and b["type"] != "follow":
+                err.append(f"{b['t']:.1f} с: «{look_of(b)}» мурунку «{k}» бүтө электе чыгат (ал {end(e):.1f} с бүтөт)")
+            break
+    for k, n in count.items():
+        if n > 2 and k not in ("big",) and not k.startswith("broll"):
+            err.append(f"«{k}» {n} жолу — бир роликте 2ден көп болбосун")
+    if count.get("big", 0) > 4:
+        err.append(f"«big» {count['big']} жолу — 4төн көп болбосун")
+    if style != "paper":  # бош жер: 5 секунддан ашык эч нерсе болбосо
+        t = 0.0
+        for e in vis + [{"type": "end", "t": dur, "d": 0}]:
+            if e["t"] - t > 5.0:
+                err.append(f"{t:.1f}–{e['t']:.1f} с: {e['t'] - t:.1f} секунд экранда бир да окуя жок — сөзгө жараша сахна кош")
+            t = max(t, end(e))
+        board = sum(float(e.get("d", 1)) for e in vis if e["type"] in ("stage", "title") and e.get("mode") != "over")
+        if board > 0.62 * dur:
+            err.append(f"терезелүү сахналар роликтин {board / dur:.0%} — автор толук экранда кеминде 40 % болсун")
+        if len([e for e in vis if e["type"] != "big"]) < dur / 7:
+            err.append(f"сахна аз: {dur:.0f} секундга кеминде {math.ceil(dur / 7)} (big эсептелбейт)")
+        tn = [e for e in vis if e["type"] == "stage" and e.get("mode") != "over"]
+        for a, b in zip(tn, tn[1:]):
+            if a.get("tone") and a.get("tone") == b.get("tone"):
+                err.append(f"{b['t']:.1f} с: эки сахна катары менен бир фондо (tone {b['tone']})")
+    # сахнанын тексти ошол учурдагы сөздөрдөнбү
+    norm = lambda s: re.findall(r"[а-яёңөүa-z0-9]+", s.lower())  # noqa: E731
+    for e in vis:
+        txt = " ".join(str(e.get(k, "")) for k in ("text", "sub")) + " " + " ".join(e.get("items") or [])
+        toks = {w[:4] for w in norm(txt)}
+        near = {w[:4] for x in tl["words"] if e["t"] - 2.5 <= x["s"] <= end(e) + 2 for w in norm(x["w"])}
+        if toks and not toks & near and e["type"] != "follow":
+            warn.append(f"{e['t']:.1f} с: «{txt.strip()[:40]}» — ушул учурда мындай сөз айтылбайт, маанисин текшер")
+    return err, warn
+
+
+def write_props(tl):
+    anim_events(tl)
+    tl["sounds"] = sound_index()
+    if (WORK / "face.json").exists():
+        tl["face"] = load_json(WORK / "face.json")
+    props = WORK / "props.json"
+    save_json(props, tl)
+    return props
+
+
+def cmd_qa(a=None):
+    """0 — баары жакшы, 1 — ката бар (render ошондо токтойт)."""
+    tl = load_json(WORK / "timeline.json")
+    err, warn = qa_plan(tl)
+    if tl.get("style") != "paper" and not (WORK / "face.json").exists():
+        warn.append("жүз табылган жок (work/face.json жок) — кадрларды көзүң менен кара")
+    if not (MOTION / "node_modules").exists():
+        run(["npm", "install", "--no-audit", "--no-fund"], cwd=MOTION)
+    PUBLIC.mkdir(exist_ok=True)
+    out = WORK / "qa.json"
+    run(["node", "qa.mjs", write_props(tl), out, "4"], cwd=MOTION)
+    q = load_json(out)
+    for e in q["errors"][:3]:
+        err.append("код: " + e.splitlines()[0][:300])
+    if not q["frames"]:
+        err.append("текшерүү бир да кадр өлчөй алган жок")
+    hits = {}
+    for r in q["rows"]:
+        for x in r["out"]:
+            h = hits.setdefault((x["err"], x["q"] if x["q"] == "sub" else x["text"][:14]), {"t": [], "x": x})
+            h["t"].append(r["t"])
+            if x["err"] == "small":  # туруктуу өлчөмү маанилүү, чыгып жаткандагысы эмес
+                h["x"] = max(h["x"], x, key=lambda z: z["v"])
+    for (k, _), h in sorted(hits.items(), key=lambda z: z[1]["t"][0]):
+        if len(h["t"]) < (4 if k == "small" else 2):  # бир-эки кадр — кирүү анимациясы
+            continue
+        err.append(f"{h['t'][0]:.1f}–{h['t'][-1]:.1f} с: «{h['x']['text'][:30] or 'видео'}» {QA_TEXT[k].format(v=h['x']['v'])} → {QA_FIX[k]}")
+    print(f"ТЕКШЕРҮҮ: {q['frames']} кадр, {len(err)} ката, {len(warn)} эскертүү")
+    for e in err:
+        print("  ✗ " + e)
+    for w in warn:
+        print("  ! " + w)
+    return 1 if err else 0
+
+
+def contact(src, tl, dst):
+    """Ар бир окуядан бир кадр + Reels зоналары — бир сүрөт. Claude муну сөзсүз көрөт."""
+    ts = sorted({round(min(tl["duration"] - 0.1, e["t"] + float(e.get("d", 1)) * 0.72), 2) for e in tl["events"] if e["type"] in VISUAL} | {0.3})[:24]
+    cols = min(6, len(ts))
+    inp = [x for t in ts for x in ("-ss", str(t), "-i", str(src))]
+    fc = "".join(f"[{i}:v]trim=end_frame=1,{ZONES},scale=300:-2,setpts=PTS-STARTPTS[v{i}];" for i in range(len(ts)))
+    lay = "|".join(f"{(i % cols) * 306}_{(i // cols) * 540}" for i in range(len(ts)))
+    fc += "".join(f"[v{i}]" for i in range(len(ts))) + (f"xstack=inputs={len(ts)}:layout={lay}:fill=white" if len(ts) > 1 else "null")
+    run(["ffmpeg", "-y", "-v", "error", *inp, "-filter_complex", fc, "-frames:v", "1", "-q:v", "3", dst])
+    print(f"  {dst.relative_to(ROOT)} — кадрлар: {', '.join(map(str, ts))} с")
+
+
 # ───────────────────────── render ─────────────────────────
 def true_peak(path):
     r = subprocess.run(["ffmpeg", "-nostdin", "-i", str(path), "-vn", "-af", "ebur128=peak=true",
@@ -804,20 +956,17 @@ def true_peak(path):
 
 def cmd_render(a):
     name = re.sub(r"[^\w.-]+", "_", a.name).strip("_") or "montaj"
-    tl = load_json(WORK / "timeline.json")
-    anim_events(tl)
-    if not (MOTION / "node_modules").exists():
-        run(["npm", "install", "--no-audit", "--no-fund"], cwd=MOTION)
     if not sound_index():
         cmd_sounds()
+    if cmd_qa():
+        sys.exit("РЕНДЕР БОЛГОН ЖОК: адегенде work/timeline.json'догу каталарды оңдо, анан кайра render.")
+    tl = load_json(WORK / "timeline.json")
+    props = write_props(tl)
     shutil.copy(WORK / "cut.mp4", PUBLIC / "video.mp4")
-    tl["sounds"] = sound_index()
-    props = WORK / "props.json"
-    save_json(props, tl)
     raw = WORK / f"{name}_raw.mp4"
     conc = ["--concurrency", str(a.concurrency)] if a.concurrency else []
     run(["npx", "remotion", "render", "src/index.ts", "Montage", raw, f"--props={props}",
-         "--crf", "18", "--audio-bitrate", "256k", *conc], cwd=MOTION)
+         "--crf", "18", "--color-space", "bt709", "--audio-bitrate", "256k", *conc], cwd=MOTION)
     final = OUT / f"{name}.mp4"
     tp, lufs = true_peak(raw)
     # голос −12 LUFS, пик не выше −1 дБ
@@ -838,23 +987,30 @@ def cmd_render(a):
             break
     print(f"даяр үн: {lufs2} LUFS, true peak {tp2} dBTP")
     raw.unlink(missing_ok=True)
+    _, _, fd = ffprobe(final)
+    if abs(fd - tl["duration"]) > 0.25 or (tp2 or 0) > -0.9 or lufs2 is None or abs(lufs2 + 12) > 1.5:
+        print(f"ЭСКЕРТҮҮ: узундугу {fd:.2f} с (керек {tl['duration']:.2f}), {lufs2} LUFS, пик {tp2} — текшер")
+    contact(final, tl, WORK / "qa.jpg")
     mark_done(final.name)
+    print("work/qa.jpg'ди сөзсүз кара: ар бир кадр сөздүн маанисин көрсөтөбү?")
     print(f"OK: {final.relative_to(ROOT)} ({final.stat().st_size / 1e6:.1f} МБ)")
 
 
 # ───────────────────────── check ─────────────────────────
+ZONES = ("drawbox=x=0:y=0:w=1080:h=115:color=magenta@0.35:t=fill,"
+         "drawbox=x=0:y=0:w=48:h=1920:color=magenta@0.35:t=fill,"
+         "drawbox=x=1032:y=0:w=48:h=1920:color=magenta@0.35:t=fill,"
+         "drawbox=x=887:y=1095:w=145:h=450:color=magenta@0.35:t=fill,"
+         "drawbox=x=0:y=1545:w=1080:h=375:color=magenta@0.35:t=fill")
+
+
 def cmd_check(a):
     src = Path(a.video) if a.video else max(OUT.glob("*.mp4"), key=os.path.getmtime, default=WORK / "cut.mp4")
     # Reels: үстү 0–115, четтер 48 px, оң жакта иконкалар x 887+ (y 1095ден), асты y ≥ 1545
-    boxes = ("drawbox=x=0:y=0:w=1080:h=115:color=magenta@0.35:t=fill,"
-             "drawbox=x=0:y=0:w=48:h=1920:color=magenta@0.35:t=fill,"
-             "drawbox=x=1032:y=0:w=48:h=1920:color=magenta@0.35:t=fill,"
-             "drawbox=x=887:y=1095:w=145:h=450:color=magenta@0.35:t=fill,"
-             "drawbox=x=0:y=1545:w=1080:h=375:color=magenta@0.35:t=fill")
     for t in a.times:
         dst = WORK / f"check_{t}.jpg"
         run(["ffmpeg", "-y", "-v", "error", "-ss", str(t), "-i", src, "-frames:v", "1",
-             "-vf", boxes + ",scale=540:-2", dst])
+             "-vf", ZONES + ",scale=540:-2", dst])
         print(f"  {dst.relative_to(ROOT)}")
 
 
@@ -875,6 +1031,7 @@ def main():
     x.add_argument("--accent", default="#F5D24F")
     x.add_argument("--style", choices=["sary", "coach", "glass", "neon", "krasota", "mult", "paper"])
     x.add_argument("--palette", choices=["blue", "purple", "green"])
+    x.add_argument("--plain", action="store_true", help="жөн гана субтитр: сахналар талап кылынбайт")
     x.add_argument("--force", action="store_true")
     x = sp.add_parser("hero")
     x.add_argument("--t", type=float, default=1.5)
@@ -898,6 +1055,7 @@ def main():
     x.add_argument("times", nargs="+", type=float)
     x.add_argument("--video")
     sp.add_parser("sounds")
+    sp.add_parser("qa")
     x = sp.add_parser("sfx")
     x.add_argument("query", nargs="?")
     x.add_argument("--n", type=int, default=12)
@@ -907,7 +1065,7 @@ def main():
     x.add_argument("--desc", default="")
     a = p.parse_args()
     {"prepare": cmd_prepare, "cut": cmd_cut, "auto": cmd_auto, "render": cmd_render, "sfx": cmd_sfx, "drive": cmd_drive,
-     "check": cmd_check, "sounds": cmd_sounds, "broll": cmd_broll, "hero": cmd_hero, "find": cmd_find, "anim": cmd_anim}[a.cmd](a)
+     "check": cmd_check, "qa": lambda a: sys.exit(cmd_qa(a)), "sounds": cmd_sounds, "broll": cmd_broll, "hero": cmd_hero, "find": cmd_find, "anim": cmd_anim}[a.cmd](a)
 
 
 if __name__ == "__main__":
